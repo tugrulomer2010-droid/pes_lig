@@ -272,11 +272,11 @@
     if (tab === 'fixtures') renderFixtures();
     if (tab === 'teams') renderTeams();
     if (tab === 'requests') renderRequests();
-    if (tab === 'settings') $('leagueContent').innerHTML = settingsHTML();
+    if (tab === 'settings') renderSettings();
   }
 
   async function getLeagueProfiles() {
-    const { data: members, error } = await db.from('league_members').select('user_id,role,status').eq('league_id', activeLeague.id).eq('status','approved');
+    const { data: members, error } = await db.from('league_members').select('user_id,role,status,points_penalty').eq('league_id', activeLeague.id).eq('status','approved');
     if (error) throw error;
     const ids = members.map(item => item.user_id);
     const { data: profiles, error: profileError } = await db.from('profiles').select('user_id,username,team_name,team_logo_url').in('user_id', ids);
@@ -287,11 +287,13 @@
   async function renderStandings() {
     const target = $('leagueContent'); target.innerHTML = '<div class="message">Puan durumu yükleniyor…</div>';
     try {
-      const { profiles } = await getLeagueProfiles();
-      const { data: matches, error } = await db.from('matches').select('*').eq('league_id', activeLeague.id).eq('status','confirmed');
+      const { members, profiles } = await getLeagueProfiles();
+      const { data: matches, error } = await db.from('matches').select('*').eq('league_id', activeLeague.id);
       if (error) throw error;
       const stats = new Map(profiles.map(p => [p.user_id,{played:0,w:0,d:0,l:0,gf:0,ga:0,points:0,profile:p}]));
-      (matches || []).forEach(m => { const h=stats.get(m.home_user_id),a=stats.get(m.away_user_id); if(!h||!a)return;h.played++;a.played++;h.gf+=m.home_score;h.ga+=m.away_score;a.gf+=m.away_score;a.ga+=m.home_score;if(m.home_score>m.away_score){h.w++;a.l++;h.points+=3}else if(m.home_score<m.away_score){a.w++;h.l++;a.points+=3}else{h.d++;a.d++;h.points++;a.points++} });
+      (matches || []).forEach(m => { const h=stats.get(m.home_user_id),a=stats.get(m.away_user_id); if(!h||!a)return;if(m.status==='cancelled'){h.points-=Number(m.cancelled_penalty_points||0);a.points-=Number(m.cancelled_penalty_points||0);return;}if(m.status!=='confirmed')return;h.played++;a.played++;h.gf+=m.home_score;h.ga+=m.away_score;a.gf+=m.away_score;a.ga+=m.home_score;if(m.home_score>m.away_score){h.w++;a.l++;h.points+=3}else if(m.home_score<m.away_score){a.w++;h.l++;a.points+=3}else{h.d++;a.d++;h.points++;a.points++} });
+      const memberPenalties = new Map(members.map(member => [member.user_id, Number(member.points_penalty || 0)]));
+      stats.forEach((row,userId)=>{row.points-=memberPenalties.get(userId)||0;});
       const rows = [...stats.values()].sort((a,b)=>b.points-a.points||(b.gf-b.ga)-(a.gf-a.ga)||b.gf-a.gf);
         target.innerHTML = `<div class="table-card"><div class="table-title"><h2>Lig sıralaması</h2><small>3 puan galibiyet · 1 puan beraberlik</small></div><div class="team header"><span>#</span><span>TAKIM</span><span class="num" title="Oynanan">O</span><span class="num" title="Averaj">AV</span><span class="num" title="Attığı gol">AG</span><span class="num" title="Yediği gol">YG</span><span class="pts">P</span></div>${rows.map((s,i)=>`<div class="team"><span class="num">${i+1}</span><span class="teamname"><i class="mini-crest">${teamMark(s.profile)}</i>${esc(s.profile.team_name||s.profile.username)}</span><span class="num">${s.played}</span><span class="num">${s.gf-s.ga>0?'+':''}${s.gf-s.ga}</span><span class="num">${s.gf}</span><span class="num">${s.ga}</span><span class="pts">${s.points}</span></div>`).join('')}</div>`;
     } catch(error) { target.innerHTML = `<div class="message">Puan durumu yüklenemedi: ${esc(error.message)}</div>`; }
@@ -308,7 +310,20 @@
     if(!activeLeague.fixtures_generated){target.innerHTML=`<div class="fixture-tools"><p>Fikstür henüz oluşturulmadı.${activeLeague.owner_id===currentUser.id?' Lig Ayarları bölümünden oluşturabilirsin.':' Lig kurucusu oluşturunca burada görünür.'}</p>${activeLeague.owner_id===currentUser.id?'<button class="primary-btn" onclick="renderTab(\'settings\')">Lig Ayarlarına Git</button>':''}</div><div class="empty-state"><div class="empty-icon">▦</div><h3>Henüz fikstür yok</h3><p>Kurucu maç sayısını seçip fikstürü oluşturduğunda her tur burada listelenecek.</p></div>`;return;}
     const {data:matches,error}=await db.from('matches').select('*').eq('league_id',activeLeague.id).order('round_number').order('created_at');
     if(error){target.innerHTML=`<div class="message">Fikstür yüklenemedi: ${esc(error.message)}</div>`;return;}
-    try { const {profiles}=await getLeagueProfiles(), names=new Map(profiles.map(p=>[p.user_id,p.team_name||p.username])); const rounds=new Map();(matches||[]).forEach(m=>{if(!rounds.has(m.round_number))rounds.set(m.round_number,[]);rounds.get(m.round_number).push(m)});target.innerHTML=[...rounds.entries()].map(([round,items])=>`<section class="round"><div class="round-title"><strong>${round}. Hafta</strong><span>${items.length} maç</span></div>${items.map(m=>{const score=m.home_score===null?'— : —':`${m.home_score} : ${m.away_score}`;let action='';if(m.status==='scheduled')action=`<button class="match-action" onclick="openScoreEntry('${m.id}')">Skor Gir</button>`;else if(m.status==='pending_opponent'&&m.submitted_by!==currentUser.id)action=`<button class="primary-btn" onclick="confirmScore('${m.id}')">Sonucu Onayla</button>`;else if(m.status==='pending_creator'&&activeLeague.owner_id===currentUser.id)action=`<button class="primary-btn" onclick="confirmScore('${m.id}')">Onayla</button>`;const state=m.status==='pending_opponent'?'Rakip onayı bekliyor':m.status==='pending_creator'?'Kurucu onayı bekliyor':m.status==='confirmed'?'Onaylandı':'';return `<div class="match"><span class="match-team">${esc(names.get(m.home_user_id)||'Takım')}</span><span class="score">${score}</span><span class="match-team away">${esc(names.get(m.away_user_id)||'Takım')}</span>${action}${state?`<span class="status" style="grid-column:1/-1;justify-self:start">${state}</span>`:''}</div>`}).join('')}</section>`).join('')||'<div class="empty-state"><h3>Henüz maç yok</h3></div>'; } catch(e){target.innerHTML=`<div class="message">Takım adları yüklenemedi: ${esc(e.message)}</div>`;}
+    try {
+      const {profiles}=await getLeagueProfiles(), names=new Map(profiles.map(p=>[p.user_id,p.team_name||p.username]));
+      const rounds=new Map();(matches||[]).forEach(m=>{if(!rounds.has(m.round_number))rounds.set(m.round_number,[]);rounds.get(m.round_number).push(m)});
+      target.innerHTML=[...rounds.entries()].map(([round,items])=>`<section class="round"><div class="round-title"><strong>${round}. Hafta</strong><span>${items.length} maç</span></div>${items.map(m=>{
+        const score=m.status==='cancelled'?'— : —':m.home_score===null?'— : —':`${m.home_score} : ${m.away_score}`;
+        let action='';
+        if(m.status==='scheduled')action=`<button class="match-action" onclick="openScoreEntry('${m.id}')">Skor Gir</button>`;
+        else if(m.status==='pending_opponent'&&m.submitted_by!==currentUser.id)action=`<button class="primary-btn" onclick="confirmScore('${m.id}')">Sonucu Onayla</button>`;
+        else if(m.status==='pending_creator'&&activeLeague.role==='owner')action=`<button class="primary-btn" onclick="confirmScore('${m.id}')">Onayla</button>`;
+        if(activeLeague.role==='owner'&&activeLeague.allow_match_cancellation!==false&&['scheduled','pending_opponent','pending_creator','disputed'].includes(m.status))action+=`<button class="match-action" onclick="cancelLeagueMatch('${m.id}')">Maçı İptal Et</button>`;
+        const state=m.status==='pending_opponent'?'Rakip onayı bekliyor':m.status==='pending_creator'?'Kurucu onayı bekliyor':m.status==='confirmed'?'Onaylandı':m.status==='cancelled'?`İptal edildi · takım başına ${m.cancelled_penalty_points||0} puan ceza`:'';
+        return `<div class="match"><span class="match-team">${esc(names.get(m.home_user_id)||'Takım')}</span><span class="score">${score}</span><span class="match-team away">${esc(names.get(m.away_user_id)||'Takım')}</span>${action}${state?`<span class="status" style="grid-column:1/-1;justify-self:start">${state}</span>`:''}</div>`
+      }).join('')}</section>`).join('')||'<div class="empty-state"><h3>Henüz maç yok</h3></div>';
+    } catch(e){target.innerHTML=`<div class="message">Takım adları yüklenemedi: ${esc(e.message)}</div>`;}
   }
 
   async function renderRequests() {
@@ -329,7 +344,41 @@
   }
 
   function settingsHTML() {
-    return `<div class="settings-card"><h3>Lig bilgileri</h3><div class="settings-form" style="align-items:stretch;flex-direction:column"><div class="field"><label>Lig adı</label><input id="editLeagueName" maxlength="40" value="${esc(activeLeague.name)}"></div><div class="field"><label>Açıklama</label><textarea id="editLeagueDescription" maxlength="180">${esc(activeLeague.description||'')}</textarea></div><button class="primary-btn" onclick="saveLeagueInfo()">Bilgileri Kaydet</button></div></div><div class="settings-card"><h3>Fikstür ayarları</h3><p>Her takım diğer takımlarla kaç kez karşılaşsın?</p><div class="settings-form"><div class="field"><label>Her rakiple maç sayısı</label><select id="legs" ${activeLeague.fixtures_generated?'disabled':''}><option value="1">1 maç</option><option value="2">2 maç (ev/deplasman)</option><option value="3">3 maç</option><option value="4">4 maç</option></select></div><button class="primary-btn" onclick="generateSchedule()" ${activeLeague.fixtures_generated?'disabled':''}>${activeLeague.fixtures_generated?'Fikstür oluşturuldu':'Fikstürü Oluştur'}</button></div></div><div class="settings-card"><h3>Maç sonucu onayı</h3><div class="field"><label>Onay yöntemi</label><select id="resultMode"><option value="opponent" ${activeLeague.result_mode==='opponent'?'selected':''}>Oyuncu skor girer, rakibi onaylar</option><option value="creator" ${activeLeague.result_mode==='creator'?'selected':''}>Kurucu kontrol eder veya skoru kendisi girer</option></select></div><button class="match-action" onclick="saveResultMode()">Onay yöntemini kaydet</button></div>`;
+    return `<div class="settings-card"><h3>Lig bilgileri</h3><div class="settings-form" style="align-items:stretch;flex-direction:column"><div class="field"><label>Lig adı</label><input id="editLeagueName" maxlength="40" value="${esc(activeLeague.name)}"></div><div class="field"><label>Açıklama</label><textarea id="editLeagueDescription" maxlength="180">${esc(activeLeague.description||'')}</textarea></div><button class="primary-btn" onclick="saveLeagueInfo()">Bilgileri Kaydet</button></div></div><div class="settings-card"><h3>Fikstür ayarları</h3><p>Her takım diğer takımlarla kaç kez karşılaşsın?</p><div class="settings-form"><div class="field"><label>Her rakiple maç sayısı</label><select id="legs" ${activeLeague.fixtures_generated?'disabled':''}><option value="1">1 maç</option><option value="2">2 maç (ev/deplasman)</option><option value="3">3 maç</option><option value="4">4 maç</option></select></div><button class="primary-btn" onclick="generateSchedule()" ${activeLeague.fixtures_generated?'disabled':''}>${activeLeague.fixtures_generated?'Fikstür oluşturuldu':'Fikstürü Oluştur'}</button></div></div><div class="settings-card"><h3>Maç iptali ve ceza ayarları</h3><p>Kurucu, onaylanmış maçlar dışındaki maçları iptal edebilir. İptalde seçtiğin ceza iki takımdan da düşülür.</p><label class="field" style="display:flex;align-items:center;gap:10px"><input id="allowMatchCancellation" type="checkbox" ${activeLeague.allow_match_cancellation!==false?'checked':''}> Kurucu maç iptal edebilsin</label><div class="field"><label for="cancelPenaltyPoints">İptal başına, takım başına puan cezası (0–10)</label><input id="cancelPenaltyPoints" type="number" min="0" max="10" value="${Number(activeLeague.cancel_penalty_points||0)}"></div><button class="primary-btn" onclick="saveMatchRules()">İptal ayarlarını kaydet</button></div><div class="settings-card"><h3>Maç sonucu onayı</h3><div class="field"><label>Onay yöntemi</label><select id="resultMode"><option value="opponent" ${activeLeague.result_mode==='opponent'?'selected':''}>Oyuncu skor girer, rakibi onaylar</option><option value="creator" ${activeLeague.result_mode==='creator'?'selected':''}>Kurucu kontrol eder veya skoru kendisi girer</option></select></div><button class="match-action" onclick="saveResultMode()">Onay yöntemini kaydet</button></div>`;
+  }
+
+  async function renderSettings() {
+    const target=$('leagueContent'); target.innerHTML='<div class="message">Lig ayarları yükleniyor…</div>';
+    try {
+      const {members,profiles}=await getLeagueProfiles();
+      const names=new Map(profiles.map(profile=>[profile.user_id,profile.team_name||profile.username]));
+      target.innerHTML=settingsHTML()+`<div class="settings-card"><h3>Takımlardan puan düşür</h3><p>Ceza puanını seçip kaydet. 0 girerek cezayı kaldırabilirsin.</p>${members.map(member=>`<div class="league-row" style="margin:9px 0"><span class="league-info"><strong>${esc(names.get(member.user_id)||'Takım')}</strong><small>Şu anki ceza: ${Number(member.points_penalty||0)} puan</small></span><input id="penalty_${member.user_id}" type="number" min="0" max="1000" value="${Number(member.points_penalty||0)}" aria-label="Puan cezası"><button class="match-action" onclick="saveMemberPenalty('${member.user_id}')">Kaydet</button></div>`).join('')||'<p>Onaylı takım yok.</p>'}</div>`;
+      const legs=$('legs');if(legs)legs.value=String(activeLeague.games_per_pair||1);
+    } catch(error) { target.innerHTML=`<div class="message">Ayarlar yüklenemedi: ${esc(error.message)}</div>`; }
+  }
+
+  async function saveMatchRules() {
+    const penalty=Number($('cancelPenaltyPoints').value);
+    if(!Number.isInteger(penalty)||penalty<0||penalty>10){alert('Maç iptal cezası 0 ile 10 arasında olmalı.');return;}
+    const values={allow_match_cancellation:$('allowMatchCancellation').checked,cancel_penalty_points:penalty};
+    const {error}=await db.from('leagues').update(values).eq('id',activeLeague.id);
+    if(error){alert(`Ayarlar kaydedilemedi: ${error.message}`);return;}
+    Object.assign(activeLeague,values);alert('Maç iptali ayarları kaydedildi.');
+  }
+
+  async function saveMemberPenalty(userId) {
+    const penalty=Number($(`penalty_${userId}`).value);
+    if(!Number.isInteger(penalty)||penalty<0||penalty>1000){alert('Puan cezası 0 ile 1000 arasında olmalı.');return;}
+    const {error}=await db.from('league_members').update({points_penalty:penalty}).eq('league_id',activeLeague.id).eq('user_id',userId);
+    if(error){alert(`Puan cezası kaydedilemedi: ${error.message}`);return;}
+    renderTab('settings');
+  }
+
+  async function cancelLeagueMatch(matchId) {
+    if(!confirm('Bu maçı iptal etmek istiyor musun? Ayarlanan puan cezası iki takımdan da düşecek.'))return;
+    const {error}=await db.rpc('cancel_league_match',{p_match_id:matchId});
+    if(error){alert(`Maç iptal edilemedi: ${error.message}`);return;}
+    renderFixtures();
   }
 
   async function generateSchedule() {
@@ -414,6 +463,9 @@
   window.openLeague=openLeague;
   window.renderTab=renderTab;
   window.settingsHTML=settingsHTML;
+  window.saveMatchRules=saveMatchRules;
+  window.saveMemberPenalty=saveMemberPenalty;
+  window.cancelLeagueMatch=cancelLeagueMatch;
   window.generateSchedule=generateSchedule;
   window.saveLeagueInfo=saveLeagueInfo;
   window.saveResultMode=saveResultMode;
